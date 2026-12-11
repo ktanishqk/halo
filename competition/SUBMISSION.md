@@ -3,15 +3,25 @@
 <!-- One page at most. This file says in words what submission.yaml says in fields, so keep the two in step:
 update this file in the same commit as the manifest, and state no number here that the manifest does not hold. -->
 
+Content is pending.
+
 ## Track
 
-- Track: <!-- for example opt-gemma or ft-gpt-oss -->
+- Track: ft-hf
 - Model: <!-- its Hub ID, for example openai/gpt-oss-20b: the same value as extra.model in submission.yaml -->
 - Category (optimization tracks): <!-- data-processing | tokenization | sft-step-time | async-rl | weight-sync | other -->
 - Reference row (optimization tracks): <!-- the row ID, the same value as extra.reference_row in submission.yaml -->
 - Best-use tracks: <!-- modal, baseten, nebius, openrouter, firecrawl, lovable, white-circle, or none -->
-- Team lead: <!-- @github-handle -->
-- Branch of the public fork that holds the final code: <!-- for example work -->
+- Team lead: @ktanishqk
+- Branch of the public fork that holds the final code: work
+
+## Team lead
+
+Team lead: @ktanishqk
+
+## Platforms used
+
+## Method
 
 ## What changed and why
 
@@ -21,6 +31,8 @@ update this file in the same commit as the manifest, and state no number here th
 
 <!-- The headline number without and with your change, the unit, and the conditions that fix it: GPU type and
 count, model, sequence length, batch size, seed, repeats. Then one line per measured point, slowdowns included. -->
+
+## Results
 
 ## How to reproduce
 
