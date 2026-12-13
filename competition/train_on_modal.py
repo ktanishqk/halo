@@ -46,8 +46,21 @@ image = (
 volume = modal.Volume.from_name("halo-gsm8k", create_if_missing=True, version=2)
 
 
-def _secrets() -> list[modal.Secret]:
+def _hf_token() -> str | None:
+    """Token from the environment or the local Hugging Face CLI file. Never logged."""
     token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+    if token and token.strip():
+        return token.strip()
+    for path in (Path.home() / ".cache" / "huggingface" / "token", Path.home() / ".huggingface" / "token"):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return None
+
+
+def _secrets() -> list[modal.Secret]:
+    token = _hf_token()
     if token:
         return [modal.Secret.from_dict({"HF_TOKEN": token, "HUGGING_FACE_HUB_TOKEN": token})]
     return [modal.Secret.from_name("huggingface-secret")]
@@ -62,7 +75,7 @@ def _secrets() -> list[modal.Secret]:
     secrets=_secrets(),
 )
 def train_and_score() -> dict:
-    """Publish the dataset, score the base model, then train and score seeds 0, 1, 2 until the cap."""
+    """Publish the dataset, run one training step, score the base, then seeds 0, 1 and 2 until the cap."""
     from huggingface_hub import HfApi, whoami  # noqa: PLC0415
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -88,6 +101,47 @@ def train_and_score() -> dict:
         cwd=checkout,
     )
     volume.commit()
+
+    smoke_dir = Path("/mnt/halo/gsm8k-smoke")
+    smoke = [
+        "halo",
+        "launch",
+        "sft",
+        "examples/sft/qwen3/qwen3-0.6b-gsm8k-lora.yaml",
+        "--report_to=none",
+        "--seed=0",
+        "--max_steps=1",
+        f"--output_dir={smoke_dir}",
+        f"--dataset={dataset_id}@train",
+    ]
+    logger.info("%s", " ".join(smoke))
+    smoke_log = Path("/mnt/halo/gsm8k-smoke.log")
+    with smoke_log.open("w", encoding="utf-8") as log:
+        smoke_proc = subprocess.Popen(
+            smoke,
+            cwd=checkout,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        assert smoke_proc.stdout is not None
+        for line in smoke_proc.stdout:
+            logger.info("%s", line.rstrip())
+            log.write(line)
+        smoke_return = smoke_proc.wait()
+    if smoke_return != 0:
+        results_smoke = {
+            "dataset": dataset_id,
+            "hub_user": user,
+            "base": None,
+            "seeds": [],
+            "stopped": f"one-step smoke exited {smoke_return}",
+            "spent_usd_estimate": round(spent(), 2),
+        }
+        Path("/mnt/halo/gsm8k-results.json").write_text(json.dumps(results_smoke, indent=2) + "\n", encoding="utf-8")
+        volume.commit()
+        logger.info("%s", json.dumps(results_smoke))
+        return results_smoke
 
     api = HfApi()
     results: dict = {"dataset": dataset_id, "hub_user": user, "base": None, "seeds": [], "stopped": None}
