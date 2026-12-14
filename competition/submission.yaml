@@ -110,7 +110,7 @@ finetune:
   dataset: "ktanishqk/hover-aviary-halo"           # where your FULL training dataset is, on HuggingFace
   dataset_code: ""      # path of the code that generated it
   generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: "python competition/hover_eval.py --seeds 0 1 2"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_command: "rm -rf /tmp/mj-drones && git clone --filter=blob:none --no-checkout https://github.com/tau-intelligence/MuJoCo-drones-gym.git /tmp/mj-drones && git -C /tmp/mj-drones fetch --depth 1 origin 664e736a391a08cec1819961d70ab380934088f8 && git -C /tmp/mj-drones checkout --detach FETCH_HEAD && python -m pip install -e /tmp/mj-drones && MJ_DRONES_CF2_ASSETS=/tmp/mj-drones/multi_drone_mujoco/assets/cf2 python competition/hover_eval.py --seeds 0 1 2"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
