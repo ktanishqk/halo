@@ -217,7 +217,7 @@ def run_mock(data_dir, root):
     with (
         patch.object(reddit_dpo.AutoTokenizer, "from_pretrained", return_value=Tokenizer()),
         patch.object(reddit_dpo, "_load_model", side_effect=lambda base, adapter, device: Policy(adapter)),
-        patch("halo.rewards.reddit.ServedRewardModel", autospec=True) as server,
+        patch("halo.rewards.reddit.SkyworkScorer", autospec=True) as server,
     ):
         server.return_value.score.side_effect = lambda samples: [
             ScoreResult(1.0 if sample.final_answer == "1" else 0.0) for sample in samples
@@ -238,6 +238,55 @@ def run_mock(data_dir, root):
         )
         assert server.return_value.score.await_count == 2
     return work, server.return_value.score.await_args_list
+
+
+def test_saved_factor_survives_scoring_failure_and_replays_without_models(tmp_path):
+    _fixture(tmp_path)
+    seed = write_theta_adapter({_KEY: torch.zeros(1, 1)}, out_dir=tmp_path / "seed", adapter_config={})
+    factor = write_theta_adapter({_KEY: torch.ones(1, 1)}, out_dir=tmp_path / "factor", adapter_config={})
+    work = tmp_path / "eval"
+    args = [
+        "--data-dir",
+        str(tmp_path),
+        "--merged-shared",
+        str(tmp_path),
+        "--seed-adapter",
+        str(seed),
+        "--skywork-url",
+        "http://unused.invalid",
+    ]
+    evaluate = [*args, "--factor-adapter", str(factor), "--work-dir", str(work)]
+
+    def fail(samples):
+        rows = read_jsonl(work / "summaries.jsonl")
+        assert [(r["post_id"], r["seed"], r["factor"]) for r in rows] == [
+            ("fresh", "0", "1"),
+            ("contrarian_dev", "0", "1"),
+        ]
+        assert [s.final_answer for s in samples] == ["1", "0"]
+        raise RuntimeError("offline")
+
+    with (
+        patch.object(reddit_dpo, "train_arm", side_effect=AssertionError) as train,
+        patch.object(reddit_dpo.AutoTokenizer, "from_pretrained", return_value=Tokenizer()),
+        patch.object(reddit_dpo, "_load_model", side_effect=lambda base, adapter, device: Policy(adapter)) as load,
+        patch("halo.rewards.reddit.SkyworkScorer", autospec=True) as server,
+    ):
+        server.return_value.score.side_effect = fail
+        with pytest.raises(RuntimeError, match="offline"):
+            main(evaluate)
+        with pytest.raises(FileExistsError):
+            main(evaluate)
+        server.return_value.score.side_effect = None
+        server.return_value.score.return_value = [ScoreResult(0.9), ScoreResult(0.1)]
+        main([*args, "--score-from", str(work), "--work-dir", str(tmp_path / "retry")])
+        train.assert_not_called()
+        assert load.call_args_list == [call(tmp_path, seed, "cpu"), call(tmp_path, factor, "cpu")]
+    report = json.loads((tmp_path / "retry" / "report.json").read_text())
+    for split in ("RMwr", "ZzGC"):
+        assert report[split]["means"] == {"seed": 0, "factor": 1}
+    for split in ("fresh", "contrarian-dev"):
+        assert report[split]["means"] == {"seed": 0.1, "factor": 0.9}
 
 
 def test_ordered_experiment(tmp_path):

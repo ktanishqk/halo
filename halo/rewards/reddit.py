@@ -67,6 +67,12 @@ def _scores_from_values(values: tuple[float, ...]) -> PostScores:
     return PostScores(factor, seed, latent)
 
 
+class SkyworkScorer(ServedRewardModel):
+    def _failed(self, stage: str, exc: Exception) -> str:
+        # HTTP status exceptions include the private endpoint in their message.
+        return super()._failed(stage, RuntimeError(type(exc).__name__))
+
+
 async def _score_skywork(url: str, posts: Mapping[str, WrittenPost]) -> dict[str, PostScores]:
     if not posts:
         return {}
@@ -79,7 +85,11 @@ async def _score_skywork(url: str, posts: Mapping[str, WrittenPost]) -> dict[str
         for post in posts.values()
         for sample in samples_from_completions([post.prompt] * width, list(_written_texts(post)))
     ]
-    scorer = ServedRewardModel(RewardModelTerm(name="skywork", model=_SKYWORK_MODEL, url=url))
+    scorer = SkyworkScorer(
+        RewardModelTerm(
+            name="skywork", model=_SKYWORK_MODEL, url=url, batch_size=2, max_concurrency=1, request_timeout=300
+        )
+    )
     try:
         results = await scorer.score(samples)
     finally:

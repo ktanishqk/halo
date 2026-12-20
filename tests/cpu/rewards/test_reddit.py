@@ -23,12 +23,19 @@ def test_skywork_scores_each_target_once_and_drops_incomplete_posts(split):
         {"post_id": "unwritten", "worker": "KZL5"},
     ]
     summaries = {key: WrittenPost(key, "LoRA", "seed") for key in ("support", "r", "q", "p")}
-    with patch("halo.rewards.reddit.ServedRewardModel", autospec=True) as model:
+    with patch("halo.rewards.reddit.SkyworkScorer", autospec=True) as model:
         scorer = model.return_value
         scorer.score.return_value = [ScoreResult(x) for x in (0.5, 1.0, None, 0.1, 0.7, 0.9)]
         scores = score_posts(split, rows, summaries=summaries, skywork_url="http://rm")
         model.assert_called_once_with(
-            RewardModelTerm(name="skywork", url="http://rm", model="Skywork/Skywork-Reward-V2-Qwen3-0.6B")
+            RewardModelTerm(
+                name="skywork",
+                url="http://rm",
+                model="Skywork/Skywork-Reward-V2-Qwen3-0.6B",
+                batch_size=2,
+                max_concurrency=1,
+                request_timeout=300,
+            )
         )
         scorer.score.assert_awaited_once()
         scorer.aclose.assert_awaited_once()
@@ -44,7 +51,7 @@ def test_skywork_scores_each_target_once_and_drops_incomplete_posts(split):
 
 
 @pytest.mark.parametrize("split", ["fresh", "contrarian-dev"])
-@patch("halo.rewards.reddit.ServedRewardModel", autospec=True)
+@patch("halo.rewards.reddit.SkyworkScorer", autospec=True)
 def test_written_targets_exclude_same_post_support(model, split):
     rows = [
         {"post_id": "p", "worker": "KZL1qeRzHNYSfDAuOctL1iyVV8WC5N"},
@@ -60,7 +67,7 @@ def test_written_targets_exclude_same_post_support(model, split):
 
 
 @pytest.mark.parametrize("split", ["fresh", "contrarian-dev"])
-@patch("halo.rewards.reddit.ServedRewardModel", autospec=True)
+@patch("halo.rewards.reddit.SkyworkScorer", autospec=True)
 def test_written_denominator_counts_only_scored_target_posts(model, split):
     rows = [{"post_id": str(i % 128), "worker": "support"} for i in range(798)]
     rows.extend({"post_id": str(i), "worker": "KZL" if i % 2 else "OKFD"} for i in range(127))
@@ -84,7 +91,7 @@ def test_written_denominator_counts_only_scored_target_posts(model, split):
 
 
 @pytest.mark.parametrize("split", ["fresh", "contrarian-dev"])
-@patch("halo.rewards.reddit.ServedRewardModel", autospec=True)
+@patch("halo.rewards.reddit.SkyworkScorer", autospec=True)
 def test_parked_latent_still_scores_beside_factor(model, split):
     rows = [{"post_id": "p", "worker": "KZL1"}]
     summaries = {"p": WrittenPost("p", "LoRA", "seed", latent="latent")}

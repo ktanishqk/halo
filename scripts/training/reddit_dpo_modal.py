@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-import math
 import os
 import subprocess
 import sys
@@ -12,9 +10,8 @@ from pathlib import Path
 
 import modal
 
-from halo.rewards.samples import samples_from_completions
-from halo.rewards.scorers.reward_model import ServedRewardModel
-from halo.rewards.terms import RewardModelTerm
+if not modal.is_local():
+    from halo.rewards.reddit import WrittenPost, score_posts
 
 APP_NAME = "halo-reddit-dpo"
 VOLUME_NAME = "reddit-cpu-artifacts"
@@ -22,7 +19,6 @@ IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.1"
 _HERE = Path(__file__).resolve()
 REPO = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/workspace")
 ARTIFACTS = Path("/artifacts")
-SKYWORK_MODEL = "Skywork/Skywork-Reward-V2-Qwen3-0.6B"
 
 app = modal.App(APP_NAME)
 volume = modal.Volume.from_name(VOLUME_NAME)
@@ -48,39 +44,22 @@ def _require_artifacts() -> None:
         raise FileNotFoundError("missing " + ", ".join(str(path) for path in missing))
 
 
-@app.function(image=image, volumes={str(ARTIFACTS): volume}, timeout=10 * 60)
+@app.function(image=image, timeout=600, retries=0)
 def probe_skywork(skywork_url: str) -> dict[str, float]:
-    """Score two synthetic summaries. Raises unless both logits are finite."""
-    samples = samples_from_completions(
-        [[{"role": "user", "content": "Summarize: a cat sat."}]] * 2,
-        ["A cat sat.", "A dog ran."],
+    """Score both arms on a synthetic post before reserving the GPU."""
+    scores = score_posts(
+        "fresh",
+        [{"post_id": "probe", "worker": "KZL"}],
+        summaries={"probe": WrittenPost("Summarize: a cat sat.", "A cat sat.", "A dog ran.")},
+        skywork_url=skywork_url,
     )
-    scorer = ServedRewardModel(RewardModelTerm(name="skywork", model=SKYWORK_MODEL, url=skywork_url))
-
-    async def _score():
-        try:
-            return await scorer.score(samples)
-        finally:
-            await scorer.aclose()
-
-    results = asyncio.run(_score())
-    scores = [result.score for result in results]
-    if len(scores) != 2 or any(score is None or not math.isfinite(score) for score in scores):
+    if not scores:
         raise RuntimeError("Skywork probe did not return two finite scores")
-    return {"first": float(scores[0]), "second": float(scores[1])}
+    return {"first": scores["probe"].factor, "second": scores["probe"].seed}
 
 
-@app.function(
-    image=image,
-    gpu="H100",
-    volumes={str(ARTIFACTS): volume},
-    timeout=4 * 3600,
-    retries=0,
-)
-def train(skywork_url: str, run_id: str) -> dict:
-    """Run the Reddit factor job on one GPU and commit the work directory to the volume."""
+def _run(work_dir: Path, *args: str) -> None:
     _require_artifacts()
-    work_dir = ARTIFACTS / "runs" / f"reddit-dpo-factor-{run_id}"
     command = [
         sys.executable,
         "/workspace/scripts/training/reddit_dpo.py",
@@ -92,28 +71,74 @@ def train(skywork_url: str, run_id: str) -> dict:
         str(ARTIFACTS / "merged-shared"),
         "--seed-adapter",
         str(ARTIFACTS / "seed-adapter"),
-        "--skywork-url",
-        skywork_url,
-        "--device",
-        "cuda",
+        *args,
     ]
     completed = subprocess.run(command, cwd="/workspace", check=False)
     volume.commit()
     if completed.returncode != 0:
         raise RuntimeError(f"reddit_dpo exited {completed.returncode}")
-    report = work_dir / "report.json"
-    if not report.is_file():
-        raise FileNotFoundError(f"missing {report}")
-    return {"work_dir": str(work_dir), "report": report.read_text()}
+
+
+def _report(work_dir: Path) -> dict:
+    return {"work_dir": str(work_dir), "report": (work_dir / "report.json").read_text()}
+
+
+@app.function(image=image, gpu="H100", volumes={str(ARTIFACTS): volume}, timeout=4 * 3600, retries=0)
+def train(skywork_url: str, run_id: str) -> dict:
+    """Train and score the factor edit."""
+    work_dir = ARTIFACTS / "runs" / f"reddit-dpo-factor-{run_id}"
+    _run(work_dir, "--device", "cuda", "--skywork-url", skywork_url)
+    return _report(work_dir)
+
+
+@app.function(
+    image=image,
+    gpu="H100",
+    cpu=(2, 4),
+    memory=(8192, 32768),
+    volumes={str(ARTIFACTS): volume},
+    timeout=75 * 60,
+    retries=0,
+    max_containers=1,
+    scaledown_window=2,
+)
+def evaluate(factor_adapter: str, run_id: str) -> str:
+    """Commit both arms' predictions before releasing the GPU."""
+    source = ARTIFACTS / factor_adapter.lstrip("/")
+    if not (source / "adapter_config.json").is_file():
+        raise FileNotFoundError("Missing factor adapter config")
+    work_dir = ARTIFACTS / "runs" / f"reddit-dpo-eval-{run_id}"
+    _run(work_dir, "--device", "cuda", "--factor-adapter", str(source), "--prepare-only")
+    return str(work_dir.relative_to(ARTIFACTS))
+
+
+@app.function(
+    image=image, cpu=(1, 2), memory=(4096, 16384), volumes={str(ARTIFACTS): volume}, timeout=2 * 3600, retries=0
+)
+def score(skywork_url: str, score_from: str, run_id: str) -> dict:
+    """Score committed predictions on CPU in a new directory."""
+    volume.reload()
+    work_dir = ARTIFACTS / "runs" / f"reddit-dpo-scores-{run_id}"
+    _run(work_dir, "--score-from", str(ARTIFACTS / score_from.lstrip("/")), "--skywork-url", skywork_url)
+    return _report(work_dir)
 
 
 @app.local_entrypoint()
-def main(skywork_url: str = "", probe_only: bool = False, run_id: str = "") -> None:
+def main(
+    skywork_url: str = "", probe_only: bool = False, run_id: str = "", factor_adapter: str = "", score_from: str = ""
+) -> None:
     url = skywork_url or os.environ.get("SKYWORK_URL", "")
     if not url:
         raise SystemExit("pass --skywork-url or set SKYWORK_URL to the Skywork server root")
+    if factor_adapter and score_from:
+        raise SystemExit("choose --factor-adapter or --score-from")
     print(probe_skywork.remote(url))
     if probe_only:
         return
-    result = train.remote(url, run_id or uuid.uuid4().hex[:8])
+    run_id = run_id or uuid.uuid4().hex[:8]
+    if factor_adapter:
+        score_from = evaluate.remote(factor_adapter, run_id)
+        print(score_from, flush=True)
+    result = score.remote(url, score_from, run_id) if score_from else train.remote(url, run_id)
     print(result["work_dir"])
+    print(result["report"])

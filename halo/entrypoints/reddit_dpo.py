@@ -198,6 +198,35 @@ def require_reddit_device(device: str) -> str:
     return device
 
 
+def _score_evaluation(splits, source, work_dir, skywork_url):
+    written = {
+        row["post_id"]: WrittenPost(row["prompt"], row["factor"], row["seed"])
+        for row in read_jsonl(source / "summaries.jsonl")
+    }
+    logps = json.loads((source / "logps.json").read_text())
+    report = {}
+    for split in (*WRITTEN, *OWN_PICK):
+        rows = splits[split]
+        if split in WRITTEN:
+            posts = dict.fromkeys(row["post_id"] for row in rows)
+            summaries = {post: written[post] for post in posts}
+            scores = score_posts(split, rows, summaries=summaries, skywork_url=skywork_url)
+        else:
+            for row in rows:
+                row.update({arm: logps[arm][str(row["id"])] for arm in ARMS})
+            scores = score_posts(split, rows)
+        if not scores:
+            raise ValueError(f"{split}: no scored target posts")
+        write_jsonl(work_dir / f"{split}.jsonl", ({"post_id": k, **asdict(v)} for k, v in scores.items()))
+        report[split] = {
+            "posts": len(scores),
+            "winners": dict(Counter(score.winner for score in scores.values())),
+            "means": {arm: fmean(getattr(score, arm) for score in scores.values()) for arm in ARMS},
+        }
+    (work_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    return report
+
+
 def run_experiment(
     *,
     data_dir: Path,
@@ -208,12 +237,19 @@ def run_experiment(
     device: str,
     factor_lr: float,
     beta: float,
+    factor_adapter: Path | None = None,
+    prepare_only: bool = False,
+    score_from: Path | None = None,
 ):
     require_reddit_device(device)
     validate_dpo_beta(beta)
     splits = load_splits(data_dir)
+    if score_from is not None:
+        if prepare_only or factor_adapter is not None:
+            raise ValueError("--score-from cannot be combined with --prepare-only or --factor-adapter")
+        work_dir.mkdir(parents=True, exist_ok=False)
+        return _score_evaluation(splits, score_from, work_dir, skywork_url)
     tokenizer = AutoTokenizer.from_pretrained(merged_shared)
-    train = encode_pairs(tokenizer, splits["train"])
     comparisons = [pair for split in OWN_PICK for pair in encode_pairs(tokenizer, splits[split])]
     prompts = {}
     for split in WRITTEN:
@@ -227,48 +263,41 @@ def run_experiment(
                 prompts[row["post_id"]] = (user[0]["content"], ids)
 
     work_dir.mkdir(parents=True, exist_ok=False)
-    state = load_adapter_state(seed_adapter)
-    config = {**load_adapter_config(seed_adapter), "base_model_name_or_path": str(merged_shared), "lora_dropout": 0.0}
-    model = _load_model(merged_shared, seed_adapter, device)
-    live = dict(model.named_parameters())
-    for key, value in state.items():
-        if not torch.equal(live[peft_param_name(key)].detach().cpu(), value):
-            raise ValueError("Live reference adapter differs from the seed")
-    del live
-    adapters = {"seed": seed_adapter}
-    edited, history = train_arm(model, state, train, decoder=None, lr=factor_lr, beta=beta)
-    if [step["id"] for step in history] != [row["id"] for row in splits["train"]]:
-        raise ValueError("factor: optimizer steps differ from training order")
-    adapters["factor"] = write_theta_adapter(edited, out_dir=work_dir / "factor", adapter_config=config)
-    write_jsonl(work_dir / "factor_steps.jsonl", history)
-    del model
+    if factor_adapter is None:
+        train = encode_pairs(tokenizer, splits["train"])
+        state = load_adapter_state(seed_adapter)
+        config = {
+            **load_adapter_config(seed_adapter),
+            "base_model_name_or_path": str(merged_shared),
+            "lora_dropout": 0.0,
+        }
+        model = _load_model(merged_shared, seed_adapter, device)
+        live = dict(model.named_parameters())
+        for key, value in state.items():
+            if not torch.equal(live[peft_param_name(key)].detach().cpu(), value):
+                raise ValueError("Live reference adapter differs from the seed")
+        del live
+        edited, history = train_arm(model, state, train, decoder=None, lr=factor_lr, beta=beta)
+        if [step["id"] for step in history] != [row["id"] for row in splits["train"]]:
+            raise ValueError("factor: optimizer steps differ from training order")
+        factor_adapter = write_theta_adapter(edited, out_dir=work_dir / "factor", adapter_config=config)
+        write_jsonl(work_dir / "factor_steps.jsonl", history)
+        del model
 
     written, logps = {}, {}
-    for arm, adapter in adapters.items():
+    for arm, adapter in (("seed", seed_adapter), ("factor", factor_adapter)):
         model = _load_model(merged_shared, adapter, device)
         written[arm], logps[arm] = _evaluate_arm(model, tokenizer, prompts, comparisons)
         del model
 
-    report = {}
-    for split in (*WRITTEN, *OWN_PICK):
-        rows = splits[split]
-        if split in WRITTEN:
-            posts = dict.fromkeys(row["post_id"] for row in rows)
-            summaries = {
-                post: WrittenPost(prompts[post][0], written["factor"][post], written["seed"][post]) for post in posts
-            }
-            scores = score_posts(split, rows, summaries=summaries, skywork_url=skywork_url)
-        else:
-            for row in rows:
-                row.update({arm: logps[arm][row["id"]] for arm in ARMS})
-            scores = score_posts(split, rows)
-        if not scores:
-            raise ValueError(f"{split}: no scored target posts")
-        write_jsonl(work_dir / f"{split}.jsonl", ({"post_id": k, **asdict(v)} for k, v in scores.items()))
-        report[split] = {
-            "posts": len(scores),
-            "winners": dict(Counter(score.winner for score in scores.values())),
-            "means": {arm: fmean(getattr(score, arm) for score in scores.values()) for arm in ARMS},
-        }
-    (work_dir / "report.json").write_text(json.dumps(report, indent=2) + "\n")
-    return report
+    write_jsonl(
+        work_dir / "summaries.jsonl",
+        (
+            {"post_id": post, "prompt": prompt, **{arm: written[arm][post] for arm in ARMS}}
+            for post, (prompt, _) in prompts.items()
+        ),
+    )
+    (work_dir / "logps.json").write_text(json.dumps(logps, allow_nan=False))
+    if prepare_only:
+        return {}
+    return _score_evaluation(splits, work_dir, work_dir, skywork_url)

@@ -77,7 +77,11 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 
 Run `python scripts/training/reddit_dpo.py` with `--data-dir` (the private splits, manifest and ID lists), `--merged-shared`, `--seed-adapter`, `--skywork-url` (the server root) and a new `--work-dir`. `--device` defaults to `cpu` and also accepts `cuda`. CUDA fails if no GPU is visible. It trains the factor arm from the seed and leaves the latent decoder unused. `scripts/training/reddit_dpo_modal.py` launches the same runner on one Modal GPU from volume `reddit-cpu-artifacts`.
 
-The factor arm takes one Adam step per human pair in `train_row_ids.txt` order, 1,000 steps total. Repeated prompts keep separate picks. Reddit refuses sequences over 768 tokens instead of truncating them. The work directory holds the factor PEFT adapter, ordered step logs, post scores and `report.json`.
+Pass `--factor-adapter` to either launcher to evaluate a saved edit without training. The runner saves both summaries and the prompt per post in `summaries.jsonl` and both arms' own-pick log probabilities in `logps.json` before scoring. Use `--prepare-only` instead of `--skywork-url` to stop there. To retry scoring without loading either model, pass `--score-from` with the predictions directory and choose a new output directory.
+
+Modal reads `SKYWORK_URL` and probes the server before requesting a GPU. Give `--factor-adapter` or `--score-from` a path on the volume. Evaluation commits predictions under `/runs/reddit-dpo-eval-<run-id>` on one H100 (75 minutes, no retries). A CPU container writes scores and `report.json` under `/runs/reddit-dpo-scores-<run-id>`. Use a distinct `--run-id` per attempt.
+
+Training takes one Adam step per human pair in `train_row_ids.txt` order, 1,000 steps total. Repeated prompts keep separate picks. Reddit refuses sequences over 768 tokens instead of truncating them. The work directory holds the factor PEFT adapter, ordered step logs, post scores and `report.json`.
 
 On fresh and contrarian-dev the seed and the factor edit write from the first target prompt per post. Skywork scores those summaries only. The denominator counts posts with both scores. On RMwr and ZzGC each model ranks the worker's pair by summed completion log probability. The post score averages the worker's strict wins before comparing the factor edit with the seed.
 
