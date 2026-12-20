@@ -68,13 +68,14 @@ Which parallelism axes each trainer takes: [Trainer compatibility](trainer-archi
 | `scripts/training/continue_lora_sft.py` | Continue a saved LoRA with `train_gd_leaf` in `halo/trainers/lora_edit.py` |
 | `scripts/training/latent_edit.py` | Theta latent edit or round-trip from a seed LoRA. A conditioned round-trip needs `--description`. |
 | `scripts/training/reddit_dpo.py` | [Reddit DPO](#reddit-dpo) compares a factor edit with the unchanged seed. |
+| `scripts/training/reddit_dpo_modal.py` | Launches [Reddit DPO](#reddit-dpo) on one Modal GPU from volume `reddit-cpu-artifacts`. |
 | `scripts/training/lora_hypernetwork.py` | Train or run a LoRA hypernetwork with `--description`. For multiple `--leaf-patch-target` directories, pass one description per target in order. The first selects the adapter to export. |
 | `scripts/training/distillation/teacher_distill.py` | [Teacher distillation](../training-methods/distillation/teacher-distillation.md), off-policy, text or VLM |
 | `scripts/training/distillation/self_distill.py` | [Self-distillation](../training-methods/distillation/self-distillation.md): offline privileged-context SDPG, text or VLM |
 
 ### Reddit DPO
 
-Run `python scripts/training/reddit_dpo.py` with `--data-dir` (the private splits, manifest and ID lists), `--merged-shared`, `--seed-adapter`, `--skywork-url` (the server root) and a new `--work-dir`. The script runs only on CPU. It trains the factor arm from the seed and leaves the latent decoder unused.
+Run `python scripts/training/reddit_dpo.py` with `--data-dir` (the private splits, manifest and ID lists), `--merged-shared`, `--seed-adapter`, `--skywork-url` (the server root) and a new `--work-dir`. `--device` defaults to `cpu` and also accepts `cuda`. CUDA fails if no GPU is visible. It trains the factor arm from the seed and leaves the latent decoder unused. `scripts/training/reddit_dpo_modal.py` launches the same runner on one Modal GPU from volume `reddit-cpu-artifacts`.
 
 The factor arm takes one Adam step per human pair in `train_row_ids.txt` order, 1,000 steps total. Repeated prompts keep separate picks. Reddit refuses sequences over 768 tokens instead of truncating them. The work directory holds the factor PEFT adapter, ordered step logs, post scores and `report.json`.
 

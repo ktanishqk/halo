@@ -104,8 +104,8 @@ def _fixture(root):
     (root / "manifest.json").write_text(json.dumps({k: {"rows": len(v)} for k, v in splits.items()}))
 
 
-@pytest.mark.parametrize("device", ["cuda", "cuda:0", "mps"])
-def test_reject_non_cpu_device(device, capsys):
+@pytest.mark.parametrize("device", ["cuda:0", "mps"])
+def test_reject_unsupported_device(device, capsys):
     options = ("data-dir", "work-dir", "merged-shared", "seed-adapter", "skywork-url")
     args = [f"--{name}=unused" for name in options]
     with patch("scripts.training.reddit_dpo.run_experiment") as run, pytest.raises(SystemExit) as error:
@@ -113,6 +113,22 @@ def test_reject_non_cpu_device(device, capsys):
     assert error.value.code == 2
     assert "--device" in capsys.readouterr().err
     run.assert_not_called()
+
+
+def test_cli_defaults_to_cpu():
+    options = ("data-dir", "work-dir", "merged-shared", "seed-adapter", "skywork-url")
+    args = [f"--{name}=unused" for name in options]
+    with patch("scripts.training.reddit_dpo.run_experiment", return_value={}) as run:
+        main(args)
+    assert run.call_args.kwargs["device"] == "cpu"
+
+
+def test_cli_accepts_cuda():
+    options = ("data-dir", "work-dir", "merged-shared", "seed-adapter", "skywork-url")
+    args = [f"--{name}=unused" for name in options]
+    with patch("scripts.training.reddit_dpo.run_experiment", return_value={}) as run:
+        main([*args, "--device", "cuda"])
+    assert run.call_args.kwargs["device"] == "cuda"
 
 
 def test_cli_runs_without_embed_model():
@@ -138,19 +154,60 @@ def test_latent_embedding_uses_cpu(tmp_path):
         encoder.assert_called_once_with(str(tmp_path.resolve()), device="cpu")
 
 
-def test_finalize_base_before_adapter(tmp_path):
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_finalize_base_before_adapter(tmp_path, device):
     loads = Mock()
     with (
         patch.object(reddit_dpo.AutoModelForCausalLM, "from_pretrained", loads.base),
         patch.object(reddit_dpo, "finalize_loaded_model", loads.finalize),
         patch.object(reddit_dpo.PeftModel, "from_pretrained", loads.adapter),
     ):
-        reddit_dpo._load_model(tmp_path, tmp_path / "seed", "cpu")
+        reddit_dpo._load_model(tmp_path, tmp_path / "seed", device)
     assert loads.method_calls == [
-        call.base(tmp_path, dtype=torch.bfloat16, device_map={"": "cpu"}),
+        call.base(tmp_path, dtype=torch.bfloat16, device_map={"": device}),
         call.finalize(loads.base.return_value, weights_dir=str(tmp_path)),
-        call.adapter(loads.base.return_value, str(tmp_path / "seed"), torch_device="cpu"),
+        call.adapter(loads.base.return_value, str(tmp_path / "seed"), torch_device=device),
     ]
+
+
+def test_cuda_unavailable_fails_before_load(tmp_path):
+    with (
+        patch.object(reddit_dpo.torch.cuda, "is_available", return_value=False),
+        patch.object(reddit_dpo, "load_splits") as load,
+        pytest.raises(ValueError, match="no GPU is visible"),
+    ):
+        reddit_dpo.run_experiment(
+            data_dir=tmp_path,
+            work_dir=tmp_path / "work",
+            merged_shared=tmp_path,
+            seed_adapter=tmp_path,
+            skywork_url="http://unused.invalid",
+            device="cuda",
+            factor_lr=1e-4,
+            beta=1.0,
+        )
+    load.assert_not_called()
+    assert not (tmp_path / "work").exists()
+
+
+def test_run_experiment_accepts_cuda(tmp_path):
+    with (
+        patch.object(reddit_dpo.torch.cuda, "is_available", return_value=True),
+        patch.object(reddit_dpo, "load_splits", side_effect=RuntimeError("cuda accepted")) as load,
+        pytest.raises(RuntimeError, match="cuda accepted"),
+    ):
+        reddit_dpo.run_experiment(
+            data_dir=tmp_path,
+            work_dir=tmp_path / "cuda-work",
+            merged_shared=tmp_path,
+            seed_adapter=tmp_path,
+            skywork_url="http://unused.invalid",
+            device="cuda",
+            factor_lr=1e-4,
+            beta=1.0,
+        )
+    load.assert_called_once()
+    assert not (tmp_path / "cuda-work").exists()
 
 
 def run_mock(data_dir, root):

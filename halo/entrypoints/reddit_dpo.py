@@ -31,6 +31,7 @@ TRAIN_ROWS = 1000
 WRITTEN = ("fresh", "contrarian-dev")
 OWN_PICK = ("RMwr", "ZzGC")
 ARMS = ("seed", "factor")
+SUPPORTED_DEVICES = ("cpu", "cuda")
 
 
 @dataclass(frozen=True)
@@ -188,6 +189,15 @@ def _evaluate_arm(model, tokenizer, prompts, comparisons):
     return summaries, logps
 
 
+def require_reddit_device(device: str) -> str:
+    """Return ``device`` when it is ``cpu`` or ``cuda``. CUDA requires a visible GPU."""
+    if device not in SUPPORTED_DEVICES:
+        raise ValueError(f"Reddit DPO supports --device cpu or --device cuda, not {device!r}")
+    if device == "cuda" and not torch.cuda.is_available():
+        raise ValueError("Reddit DPO requested CUDA, but no GPU is visible")
+    return device
+
+
 def run_experiment(
     *,
     data_dir: Path,
@@ -199,8 +209,7 @@ def run_experiment(
     factor_lr: float,
     beta: float,
 ):
-    if device != "cpu":
-        raise ValueError("Reddit DPO runs only on CPU; use --device cpu")
+    require_reddit_device(device)
     validate_dpo_beta(beta)
     splits = load_splits(data_dir)
     tokenizer = AutoTokenizer.from_pretrained(merged_shared)

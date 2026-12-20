@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from halo.entrypoints.reddit_dpo import run_experiment
+from halo.entrypoints.reddit_dpo import SUPPORTED_DEVICES, run_experiment
 from halo.trainers.lora_edit import GD_LR
 
 
@@ -15,7 +15,7 @@ def main(argv=None):
     parser.add_argument("--merged-shared", type=Path, required=True)
     parser.add_argument("--seed-adapter", type=Path, required=True)
     parser.add_argument("--skywork-url", required=True)
-    parser.add_argument("--device", choices=("cpu",), default="cpu")
+    parser.add_argument("--device", choices=SUPPORTED_DEVICES, default="cpu")
     parser.add_argument("--factor-lr", type=float, default=GD_LR)
     parser.add_argument("--beta", type=float, default=1.0)
     print(json.dumps(run_experiment(**vars(parser.parse_args(argv)))))
