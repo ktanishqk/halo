@@ -216,14 +216,13 @@ def test_lora_only_path_skips_latent_and_embed_model(tmp_path):
 
     with (
         patch.object(reddit_dpo, "train_arm", side_effect=record_train),
-        patch.object(reddit_dpo, "_latent_decoder") as latent,
         patch.dict("sys.modules", {"theta": None}),
     ):
         work, _ = run_mock(tmp_path, tmp_path)
-        latent.assert_not_called()
     assert trained == [None]
     assert (work / "factor").is_dir()
     assert not (work / "latent").exists()
+    assert not (work / "latent_steps.jsonl").exists()
 
 
 @pytest.mark.parametrize("decoder", [Decoder(), None], ids=["latent", "factor"])
