@@ -83,15 +83,16 @@ Every standard training script inherits these from `CommonScriptArguments`; `con
 
 ## Optimizer selection
 
-`optim` is HuggingFace's field, extended at import time with two toolkit values (`halo/optimizers/registry.py` registers everything in `NAMED_OPTIMIZER_BUILDERS`) so they pass `TrainingArguments` validation.
+Halo registers each name in `NAMED_OPTIMIZER_BUILDERS` at import time so HuggingFace's `TrainingArguments` accepts it as an `optim` value.
 
 | `optim` | Optimizer | Notes |
 |---|---|---|
 | `adamw_torch_fused` (HF default) / `adamw_torch` | AdamW, or **AdamWBF16** when auto-enabled | With `bf16: true` this resolves to [AdamWBF16](../optimization/bf16-optimizer.md) (6 B/param, stochastic rounding) everywhere except an accelerate-managed DDP launch, which is outside the validated SR matrix — set `bf16_optimizer: true` to opt in there. Mixed dtypes are handled internally: bf16 params take the SR kernel, fp32 params (`fp32_router`, `fp32_experts`, `fp32_non_ep_params`) take standard in-place AdamW. |
 | `muon` | [Muon](../optimization/muon-optimizer.md) | Newton-Schulz orthogonalization on 2-D params; embeddings and the LM head are excluded. |
 | `flash_adamw` | [FlashAdamW](../optimization/flash-adamw.md) | Quantized optimizer states, ~5 B/param. |
+| `weight_edit` | [Weight edit](../optimization/weight-edit-optimizer.md) | Adam with coupled weight decay. |
 
-`bf16_optimizer: true` together with `optim: muon` or `optim: flash_adamw` raises, since both select an optimizer and the bf16 path would silently win (`reject_conflicting_optimizer_choice`). Any other explicit `optim` (e.g. `adamw_bnb_8bit`) suppresses the AdamWBF16 auto-enable. Pipeline parallelism refuses `muon` and `flash_adamw` (`reject_pp_named_optimizer`): its stage-local optimizer build and per-stage optimizer shards are validated with the AdamW family only ([PP rejected combinations](../parallelism/pipeline-parallelism.md#rejected-combinations)).
+`optim: muon`, `optim: flash_adamw` and `optim: weight_edit` conflict with `bf16_optimizer: true` (`reject_conflicting_optimizer_choice`). Any `optim` outside the two stock AdamW choices suppresses the AdamWBF16 auto-enable. [Pipeline parallelism](../parallelism/pipeline-parallelism.md#rejected-combinations) refuses all three Halo registry entries (`reject_pp_named_optimizer`).
 
 ## Model, checkpoint and from-scratch flags
 

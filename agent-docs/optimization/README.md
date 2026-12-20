@@ -34,6 +34,7 @@ Memory reduction, throughput, and hardware utilization during training. The [GPU
 - [torch.compile](torch-compile.md): Inductor compilation of the spans between MoE/attention graph breaks (`torch_compile: true`), at most 1% on EP MoE and slower in `reduce-overhead` mode.
 - [Checkpointing plan](../training-methods/callbacks.md#gradientcheckpointingplancallback): `gradient_checkpointing_plan: auto` measures one fully checkpointed step and checkpoints only the decoder layers the memory budget needs (opt-in, packed SFT rows).
 - [Muon optimizer](muon-optimizer.md): Newton-Schulz orthogonalization for matrix parameters, with fused Triton momentum and update kernels. Set `optim: muon`.
+- [Weight edit optimizer](weight-edit-optimizer.md): Adam on trainable parameters. Set `optim: weight_edit`.
 - [NUMA binding](throughput-benchmarks.md#numa-binding): `torchrun --numa-binding node` runs each rank on its GPU's NUMA node, which helps overhead-bound rows (TP, small-batch EP) on a multi-socket host. `torchrun` launches only.
 
 ## Levers that do not help at these shapes
