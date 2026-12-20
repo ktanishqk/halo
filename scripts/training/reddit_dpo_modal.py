@@ -19,7 +19,8 @@ from halo.rewards.terms import RewardModelTerm
 APP_NAME = "halo-reddit-dpo"
 VOLUME_NAME = "reddit-cpu-artifacts"
 IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.1"
-REPO = Path(__file__).resolve().parents[2]
+_HERE = Path(__file__).resolve()
+REPO = _HERE.parents[2] if len(_HERE.parents) > 2 else Path("/workspace")
 ARTIFACTS = Path("/artifacts")
 SKYWORK_MODEL = "Skywork/Skywork-Reward-V2-Qwen3-0.6B"
 
