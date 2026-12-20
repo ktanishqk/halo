@@ -1018,7 +1018,8 @@
  },
  "optimizer builders": {
   "muon": "muon_optimizer_from_args",
-  "flash_adamw": "flash_adamw_optimizer_from_args"
+  "flash_adamw": "flash_adamw_optimizer_from_args",
+  "weight_edit": "weight_edit_optimizer_from_args"
  },
  "environments": [
   "react_math",
